@@ -1,0 +1,43 @@
+# Voice Session Cleanup Endpoint
+# Cleans up temporary voice session data
+
+description: Cleanup voice session data
+
+validate:
+  - field: headers.X-Session-ID
+    required: true
+
+steps:
+  # 1. Extract session ID
+  - assign-variables:
+      session_id:
+        value: "${request.headers.X-Session-ID}"
+
+  # 2. Cleanup STT service session
+  - http-post:
+      url: "http://stt-service:8000/voice/transcribe/cleanup"
+      headers:
+        X-Session-ID: "${session_id}"
+      save_to: stt_cleanup
+      timeout: 5000
+
+  # 3. Cleanup TTS cache (optional)
+  - http-delete:
+      url: "http://tts-service:8001/voice/cache"
+      timeout: 5000
+      ignore_errors: true
+
+  # 4. Log cleanup
+  - mock:
+      responses:
+        data:
+          level: "INFO"
+          message: "Voice session cleaned up"
+          session_id: "${session_id}"
+
+  # 5. Return success
+  - return:
+      body:
+        status: "ok"
+        message: "Session cleaned up"
+        session_id: "${session_id}"

@@ -1,0 +1,134 @@
+version: '3.8'
+
+services:
+  # Redis for caching
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # STT Service (Speech-to-Text)
+  stt-service:
+    build:
+      context: stt-service
+      dockerfile: stt-service/Dockerfile
+    ports:
+      - "8000:8000"
+      - "9090:9090"
+    environment:
+      - SERVICE_NAME=stt-service
+      - MODEL_SIZE=medium
+      - DEVICE=cpu
+      - REDIS_URL=redis://redis:6379/0
+      - CACHE_ENABLED=true
+      - ENABLE_AUDIT_LOGGING=true
+      - LOG_LEVEL=INFO
+    volumes:
+      - stt_models:/models
+      - stt_logs:/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+  # TTS Service (Text-to-Speech)
+  tts-service:
+    build:
+      context: tts-service
+      dockerfile: tts-service/Dockerfile
+    ports:
+      - "8001:8001"
+      - "9091:9091"
+    environment:
+      - SERVICE_NAME=tts-service
+      - TTS_ENGINE=coqui
+      - DEVICE=cpu
+      - DEFAULT_VOICE=estonian-male
+      - REDIS_URL=redis://redis:6379/1
+      - CACHE_ENABLED=true
+      - CACHE_TTL_SECONDS=86400
+      - ENABLE_AUDIT_LOGGING=true
+      - LOG_LEVEL=INFO
+    volumes:
+      - tts_voices:/voices
+      - tts_logs:/logs
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+  # Grafana for monitoring
+  grafana:
+    image: grafana/grafana:latest
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_VIEWERS_CAN_EDIT=true
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+    depends_on:
+      - stt-service
+      - tts-service
+    restart: unless-stopped
+
+  # Prometheus for metrics
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    depends_on:
+      - stt-service
+      - tts-service
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+    driver: local
+  stt_models:
+    driver: local
+  stt_logs:
+    driver: local
+  tts_voices:
+    driver: local
+  tts_logs:
+    driver: local
+  grafana_data:
+    driver: local
+  prometheus_data:
+    driver: local
+
+networks:
+  default:
+    name: voice-module-network

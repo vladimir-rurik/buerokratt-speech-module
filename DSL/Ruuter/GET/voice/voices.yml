@@ -1,0 +1,33 @@
+# List Available Voices Endpoint
+# Returns list of available TTS voices
+
+description: Get list of available TTS voices
+
+steps:
+  # 1. Extract language filter (optional)
+  - assign-variables:
+      language:
+        value: "${request.query.language}"
+
+  # 2. Forward request to TTS service
+  - http-get:
+      url: "http://tts-service:8001/voice/voices"
+      headers:
+        Content-Type: "application/json"
+      params:
+        language: "${language}"
+      save_to: voices_response
+      timeout: 5000
+
+  # 3. Return voices list
+  - return:
+      body: "${voices_response}"
+
+# Error handling
+on-error:
+  - return:
+      status: 500
+      body:
+        error: "Failed to fetch voices"
+        code: "VOICES_ERROR"
+        message: "${error.message}"

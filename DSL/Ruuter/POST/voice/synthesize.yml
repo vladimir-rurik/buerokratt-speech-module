@@ -1,0 +1,139 @@
+# Voice Synthesis Endpoint
+# Routes text-to-speech synthesis requests to the TTS service
+
+description: Synthesize text to speech audio
+
+# Request validation
+validate:
+  - field: body.text
+    required: true
+    min_length: 1
+    max_length: 5000
+  - field: body.speed
+    type: number
+    min: 0.5
+    max: 2.0
+    default: 1.0
+  - field: body.pitch
+    type: number
+    min: 0.5
+    max: 2.0
+    default: 1.0
+
+# Processing steps
+steps:
+  # 1. Extract session metadata
+  - assign-variables:
+      session_id:
+        value: "${request.headers.X-Session-ID}"
+      language:
+        value: "${request.headers.X-Language}"
+        default: "et"
+      voice:
+        value: "${request.headers.X-Voice}"
+        default: "estonian-male"
+
+  # 2. Generate unique request ID
+  - assign-variables:
+      request_id:
+        value: "${generate_uuid()}"
+
+  # 3. Sanitize text to remove PII (integration with Data-Anonymizer)
+  - http-post:
+      url: "http://data-anonymizer:8080/pseudonymise"
+      headers:
+        Content-Type: "application/json"
+      body:
+        texts:
+          - "${request.body.text}"
+        tokenize: false
+        truecase: false
+        pseudonymise: true
+        thresholds:
+          PER: 0.8
+          LOC: 0.8
+          ORG: 0.8
+      save_to: anonymized_response
+      timeout: 5000
+
+  # 4. Extract sanitized text
+  - assign-variables:
+      sanitized_text:
+        value: "${anonymized_response.texts[0]}"
+
+  # 5. Log synthesis request
+  - mock:
+      responses:
+        data:
+          level: "INFO"
+          message: "TTS request received"
+          session_id: "${session_id}"
+          request_id: "${request_id}"
+          voice: "${voice}"
+          original_length: "${length(request.body.text)}"
+          sanitized_length: "${length(sanitized_text)}"
+
+  # 6. Forward to TTS service
+  - http-post:
+      url: "http://tts-service:8001/voice/synthesize"
+      headers:
+        Content-Type: "application/json"
+        X-Session-ID: "${session_id}"
+        X-Language: "${language}"
+        X-Voice: "${voice}"
+      body:
+        text: "${sanitized_text}"
+        speed: "${request.body.speed}"
+        pitch: "${request.body.pitch}"
+        output_format: "wav"
+      save_to: tts_response
+      timeout: 30000  # 30 seconds
+      raw_response: true  # Get binary audio
+
+  # 7. Audit log
+  - mock:
+      responses:
+        data:
+          level: "INFO"
+          message: "TTS request completed"
+          session_id: "${session_id}"
+          request_id: "${request_id}"
+          voice: "${voice}"
+          duration_ms: "${tts_response.headers.X-Audio-Duration}"
+          cache_status: "${tts_response.headers.X-Cache}"
+
+  # 8. Return audio data
+  - return:
+      headers:
+        Content-Type: "audio/wav"
+        X-Audio-Duration: "${tts_response.headers.X-Audio-Duration}"
+        X-Request-ID: "${request_id}"
+      body: "${tts_response.body}"
+
+# Error handling
+on-error:
+  - assign-variables:
+      error_code: "${error.code}"
+      error_message: "${error.message}"
+
+  # Log error
+  - mock:
+      responses:
+        data:
+          level: "ERROR"
+          message: "TTS request failed"
+          session_id: "${session_id}"
+          request_id: "${request_id}"
+          voice: "${voice}"
+          error_code: "${error_code}"
+          error_message: "${error_message}"
+
+  # Return error response
+  - return:
+      status: 500
+      body:
+        error: "Synthesis failed"
+        code: "TTS_ERROR"
+        details:
+          request_id: "${request_id}"
+          message: "${error_message}"

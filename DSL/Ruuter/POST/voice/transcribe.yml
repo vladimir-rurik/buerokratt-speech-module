@@ -1,0 +1,95 @@
+# Voice Transcription Endpoint
+# Routes audio transcription requests to the STT service
+
+description: Transcribe audio to text using Whisper
+
+# Request validation
+validate:
+  - field: headers.Content-Type
+    required: true
+    pattern: "audio/(wav|opus|pcm)"
+
+# Processing steps
+steps:
+  # 1. Extract session metadata
+  - assign-variables:
+      session_id:
+        value: "${request.headers.X-Session-ID}"
+      language:
+        value: "${request.headers.X-Language}"
+        default: "et"
+      model_size:
+        value: "${request.headers.X-Model-Size}"
+        default: "medium"
+
+  # 2. Generate unique request ID for tracking
+  - assign-variables:
+      request_id:
+        value: "${generate_uuid()}"
+
+  # 3. Log incoming request
+  - mock:
+      responses:
+        data:
+          level: "INFO"
+          message: "STT request received"
+          session_id: "${session_id}"
+          request_id: "${request_id}"
+          language: "${language}"
+
+  # 4. Forward to STT service
+  - http-post:
+      url: "http://stt-service:8000/voice/transcribe"
+      headers:
+        Content-Type: "${request.headers.Content-Type}"
+        X-Session-ID: "${session_id}"
+        X-Language: "${language}"
+        X-Model-Size: "${model_size}"
+        X-Enable-VAD: "true"
+      body: "${request.body}"
+      save_to: stt_response
+      timeout: 30000  # 30 seconds
+
+  # 5. Audit log (without sensitive audio data)
+  - mock:
+      responses:
+        data:
+          level: "INFO"
+          message: "STT request completed"
+          session_id: "${session_id}"
+          request_id: "${request_id}"
+          language: "${language}"
+          duration_ms: "${stt_response.duration_ms}"
+          text_length: "${length(stt_response.text)}"
+          confidence: "${stt_response.confidence}"
+
+  # 6. Return transcription result
+  - return:
+      body: "${stt_response}"
+
+# Error handling
+on-error:
+  - assign-variables:
+      error_code: "${error.code}"
+      error_message: "${error.message}"
+
+  # Log error
+  - mock:
+      responses:
+        data:
+          level: "ERROR"
+          message: "STT request failed"
+          session_id: "${session_id}"
+          request_id: "${request_id}"
+          error_code: "${error_code}"
+          error_message: "${error_message}"
+
+  # Return error response
+  - return:
+      status: 500
+      body:
+        error: "Transcription failed"
+        code: "STT_ERROR"
+        details:
+          request_id: "${request_id}"
+          message: "${error_message}"
